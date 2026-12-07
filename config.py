@@ -1,17 +1,26 @@
 # -*- coding: utf-8 -*-
-"""إعدادات عامة آمنة للنشر — أسرارك في config_private.py (غير مرفوع)."""
+"""إعدادات عامة آمنة للنشر — الأسرار تُخزّن في Secrets أو config_private.py."""
+import os
 
-# جلسة تيليجرام (قيم Telegram Desktop الرسمية العامة)
-API_ID   = 2040
-API_HASH = "b18441a1ff607e10a989891a5462e627"
+SESSION = os.getenv("TELEGRAM_SESSION", "stars_topup_session")
+SESSION_STRING = os.getenv("TELEGRAM_SESSION_STRING", "").strip()
+
+API_ID = int(os.getenv("TELEGRAM_API_ID", "2040"))
+API_HASH = os.getenv("TELEGRAM_API_HASH", "b18441a1ff607e10a989891a5462e627")
 
 # معاملات الشراء من تيليجرام مباشرة
-CURRENCY           = "USD"   # عملة الحزمة (تشوف المتاح في options)
-MAX_STARS_PER_ORDER = 100    # سقف تجريبي: لا نشتري حزمة أكبر من 100 نجمة
-DAILY_SPEND_LIMIT  = 1       # أقصى عدد عمليات شراء باليوم (تجريبي)
-AUTO_CONFIRM       = True    # True = ينفّذ الدفع آلياً إذا المسار يسمح؛
-                             # False = يرسل لك رابط الدفع فقط للموافقة اليدوية
+CURRENCY = os.getenv("STARS_CURRENCY", "USD")
+MAX_STARS_PER_ORDER = int(os.getenv("MAX_STARS_PER_ORDER", "100"))
+DAILY_SPEND_LIMIT = int(os.getenv("DAILY_SPEND_LIMIT", "1"))
+AUTO_CONFIRM = os.getenv("AUTO_CONFIRM", "false").lower() == "true"
 
-# سلوك
-NOTIFY_SAVED = True
-LOG_FILE     = "ledger.json"
+# وضع التشغيل في GitHub Actions ("once" لتنفيذ دورة واحدة ثم الخروج، أو "listen" للبقاء متصلاً)
+RUN_MODE = os.getenv("RUN_MODE", "once")
+
+NOTIFY_SAVED = os.getenv("NOTIFY_SAVED", "true").lower() == "true"
+LOG_FILE = os.getenv("LOG_FILE", "ledger.json")
+
+try:
+    from config_private import *  # noqa: F401,F403
+except ImportError:
+    pass
