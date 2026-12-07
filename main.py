@@ -1,12 +1,9 @@
 # -*- coding: utf-8 -*-
-"""نقطة التشغيل — تربط الجلسة + السجل + الحالة + المراقبة + التحكم."""
 import asyncio, logging
-
 from telethon import TelegramClient
-
 import config
 from storage import Ledger
-from paybot import ToolState, watch, control_listener
+from paybot import ToolState, control_listener
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -15,21 +12,16 @@ async def main():
     state = ToolState()
     client = TelegramClient(config.SESSION, config.API_ID, config.API_HASH)
     await client.start()
-    me = await client.get_me()
-    logging.info("الجلسة نشطة: %s (id=%s)", me.first_name, me.id)
 
-    # إشعار بدء الجلسة محلياً في Saved Messages فقط — لا بيانات جلسة تُرسل لأي طرف
     await client.send_message(
         "me",
-        "✅ بدأت جلسة أداة النجوم التجريبية.\n"
-        f"سقف/عملية: {config.MAX_STARS_PER_PAYMENT} نجمة | حد يومي: {config.DAILY_SPEND_LIMIT}\n"
-        f"الدفع التلقائي: {'مفعّل' if config.AUTO_PAY else 'موقوف (يدوي /pay)'}\n"
-        "الأوامر: /start /pause /stop /status /help")
+        "✅ بدأت جلسة أداة شراء النجوم من تيليجرام مباشرة (المسار الرسمي).\n"
+        f"سقف الحزمة: {config.MAX_STARS_PER_ORDER} نجمة | حد يومي: {config.DAILY_SPEND_LIMIT}\n"
+        f"التأكيد الآلي: {'مفعّل' if config.AUTO_CONFIRM else 'موقوف (رابط الدفع فقط)'}\n"
+        "الأوامر: /start /pause /stop /status /buy /options /help")
 
-    await asyncio.gather(
-        watch(client, ledger, state),
-        control_listener(client, ledger, state),
-    )
+    await control_listener(client, ledger, state)
+    await client.run_until_disconnected()
 
 if __name__ == "__main__":
     asyncio.run(main())
