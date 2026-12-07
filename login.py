@@ -1,16 +1,27 @@
 # -*- coding: utf-8 -*-
-"""تشغيل لمرة واحدة → رقم + كود → ينشئ جلسة نصية ويرسلها للرسائل المحفوظة"""
-from telethon.sync import TelegramClient
+"""سكريبت تسجيل الدخول وتوليد StringSession وحفظها في الرسائل المحفوظة."""
+import asyncio
+from telethon import TelegramClient
 from telethon.sessions import StringSession
+
 import config
 
-# استخدام StringSession بدلاً من اسم ملف (الذي يُنشئ جلسة محلية)
-with TelegramClient(StringSession(), config.API_ID, config.API_HASH) as client:
-    me = client.get_me()
-    session_string = client.session.save()
 
-    # إرسال نص الجلسة إلى الرسائل المحفوظة (Saved Messages)
-    client.send_message("me", f"Session String:\n\n{session_string}")
+async def main():
+    client = TelegramClient(StringSession(), config.API_ID, config.API_HASH)
+    await client.start()
 
-    print(f"تم إنشاء الجلسة: {me.first_name} (id={me.id})")
-    print("تم إرسال نص الجلسة إلى الرسائل المحفوظة (Saved Messages).")
+    session_str = StringSession.save(client.session)
+    msg = (
+        "🔐 جلسة تيليجرام (StringSession)\n"
+        "احتفظ بها بسرية ولا تشاركها مع أي شخص لأنها تمنح وصولاً إلى حسابك.\n\n"
+        f"`{session_str}`"
+    )
+    await client.send_message("me", msg)
+    print("تم إرسال StringSession إلى الرسائل المحفوظة بنجاح.")
+    print(session_str)
+    await client.disconnect()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
