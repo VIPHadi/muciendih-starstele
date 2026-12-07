@@ -1,1 +1,3 @@
-Telethon>=1.42,<2\npython-telegram-bot>=21.10,<22\npython-dotenv>=1.0,<2\n
+Telethon>=1.42,<2
+python-telegram-bot>=21.10,<22
+python-dotenv>=1.0,<2
