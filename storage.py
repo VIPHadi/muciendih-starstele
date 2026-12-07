@@ -1,50 +1,77 @@
 # -*- coding: utf-8 -*-
-"""طبقة التخزين — سجل JSON محلي + عدّاد يومي. منفصلة عن التنفيذ."""
-import json, os, threading, time
+import json
+import os
+import threading
+import time
+
 
 class Ledger:
-    def __init__(self, path):
-        self.path, self.lock = path, threading.Lock()
-        if not os.path.exists(path):
-            self._write({"payments": [], "events": []})
+    def __init__(self, path: str = "ledger.json"):
+        self.path = path
+        self.lock = threading.Lock()
+        self._ensure_file()
 
-    def _read(self):
-        with open(self.path, encoding="utf-8") as f:
-            return json.load(f)
+    def _ensure_file(self):
+        if not os.path.exists(self.path):
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump({"payments": []}, f, ensure_ascii=False, indent=2)
 
-    def _write(self, d):
-        with open(self.path, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False, indent=2)
+    def _read(self) -> dict:
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict) or not isinstance(data.get("payments"), list):
+                return {"payments": []}
+            return data
+        except Exception:
+            return {"payments": []}
 
-    def add_payment(self, invoice_id, stars, source, status, note=""):
-        rec = {"id": invoice_id, "stars": stars, "source": source,
-               "status": status, "note": note, "ts": int(time.time())}
+    def _write(self, data: dict):
+        tmp_path = f"{self.path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, self.path)
+
+    def add_payment(self, ref_id: str, stars: int, source: str, status: str, detail: str):
+        record = {
+            "id": ref_id,
+            "ts": int(time.time()),
+            "stars": int(stars),
+            "source": source,
+            "status": status,
+            "detail": detail,
+        }
         with self.lock:
-            d = self._read(); d["payments"].append(rec); self._write(d)
-        return rec
-
-    def add_event(self, kind, text):
-        with self.lock:
-            d = self._read()
-            d["events"].append({"kind": kind, "text": text[:300], "ts": int(time.time())})
-            self._write(d)
+            data = self._read()
+            data["payments"].append(record)
+            self._write(data)
 
     def completed_today(self) -> int:
         today = time.strftime("%Y-%m-%d", time.localtime())
         with self.lock:
-            d = self._read()
-        return sum(1 for p in d["payments"]
-                   if p["status"] == "completed"
-                   and time.strftime("%Y-%m-%d", time.localtime(p["ts"])) == today)
+            data = self._read()
+        return sum(
+            1
+            for p in data["payments"]
+            if p.get("status") == "completed"
+            and time.strftime("%Y-%m-%d", time.localtime(p.get("ts", 0))) == today
+        )
+
+    def pending_today(self) -> int:
+        today = time.strftime("%Y-%m-%d", time.localtime())
+        with self.lock:
+            data = self._read()
+        return sum(
+            1
+            for p in data["payments"]
+            if p.get("status") == "pending_url"
+            and time.strftime("%Y-%m-%d", time.localtime(p.get("ts", 0))) == today
+        )
 
     def summary(self) -> str:
         with self.lock:
-            d = self._read()
-        done = [p for p in d["payments"] if p["status"] == "completed"]
-        return (f"مكتملة: {len(done)} | منفقد اليوم: {self.spent_today()} نجمة | "
-                f"أحداث مسجلة: {len(d['events'])}")
-
-    def last_payment_id(self) -> str:
-        with self.lock:
-            d = self._read()
-        return d["payments"][-1]["id"] if d["payments"] else ""
+            data = self._read()
+        total = len(data["payments"])
+        done = self.completed_today()
+        pending = self.pending_today()
+        return f"إجمالي السجل: {total} | مكتمل اليوم: {done} | بانتظار الدفع اليوم: {pending}"
