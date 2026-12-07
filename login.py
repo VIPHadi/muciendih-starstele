@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""سكريبت تسجيل الدخول وتوليد StringSession وحفظها في الرسائل المحفوظة."""
+"""تسجيل الدخول وتوليد StringSession وحفظها في الرسائل المحفوظة."""
 import asyncio
 from telethon import TelegramClient
 from telethon.sessions import StringSession
@@ -18,7 +18,7 @@ async def main():
         f"`{session_str}`"
     )
     await client.send_message("me", msg)
-    print("تم إرسال StringSession إلى الرسائل المحفوظة بنجاح.")
+    print("\nتم إرسال StringSession إلى الرسائل المحفوظة بنجاح.\n")
     print(session_str)
     await client.disconnect()
 
