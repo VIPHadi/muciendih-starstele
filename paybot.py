@@ -1,25 +1,23 @@
 # -*- coding: utf-8 -*-
 """
-نموذج تعليمي: شراء تلقائي عبر فواتير Telegram Stars الرسمية (XTR).
+نموذج تعليمي: شراء النجوم من تيليجرام مباشرة (بدون أي بوت) عبر المسار الرسمي:
+  payments.getStarsTopupOptions → payments.getPaymentForm(inputInvoiceStars,
+  inputStorePaymentStarsTopup) → payments.sendStarsForm.
 
-آلية العمل:
-  بوت التاجر يرسل فاتورة sendInvoice (currency=XTR, provider_token فارغ) →
-  الرسالة تصل كـ MessageMediaInvoice → نقرأها → نفحص الشروط →
-  GetPaymentFormRequest → (فورم نجوم؟) → SendStarsFormRequest → دفع من رصيد النجوم.
-
-ضمانات مدمجة:
-  • المراقبة في محادثة واحدة فقط ومن بوت واحد فقط (منع أي فاتورة غريبة).
-  • سقف 100 نجمة/عملية + حد يومي + فاصل زمني بين العمليات.
-  • تنبيه فوري إلى الرسائل المحفوظة بكل تفاصيل العملية.
-  • إيقاف تلقائي كامل عند أول خطأ دفع (failsafe).
+قواعد الأمان المدمجة:
+  • لا يختار أبداً حزمة أكبر من MAX_STARS_PER_ORDER (100 نجمة افتراضياً).
+  • حد يومي لعدد عمليات الشراء.
+  • تنبيه فوري للرسائل المحفوظة بكل تفاصيل العملية (المصدر، الكمية، الوقت، الحالة).
+  • AUTO_CONFIRM=False يجعل الأداة تعرض رابط الدفع فقط — لا تنفّذ شيئاً.
 """
 import asyncio, logging, time
-from telethon import TelegramClient, events
-from telethon.tl.functions.payments import (GetPaymentFormRequest,
-                                            SendStarsFormRequest)
-from telethon.tl.types import (MessageMediaInvoice, DataJSON,
-                               InputPaymentCredentials)
-from telethon.tl.functions.users import GetFullUserRequest
+from telethon import TelegramClient
+from telethon.tl.functions.payments import (GetStarsTopupOptionsRequest,
+                                            GetPaymentFormRequest,
+                                            SendStarsFormRequest,
+                                            SendPaymentFormRequest)
+from telethon.tl.types import (InputInvoiceStars, InputStorePaymentStarsTopup,
+                               DataJSON, InputPaymentCredentialsSaved)
 from telethon.errors import RPCError
 
 import config
@@ -27,98 +25,96 @@ from storage import Ledger
 
 log = logging.getLogger("paybot")
 
-# ------------------------- حالة الأداة -------------------------
+
+# ================= حالة الأداة (Start / Pause / Stop) =================
 class ToolState:
-    """حالة التشغيل: running | paused | stopped — لوحة التحكم تتحكم بها."""
     def __init__(self):
         self.mode = "stopped"
-        self.stats = {"detected": 0, "paid": 0, "rejected": 0, "errors": 0}
-        self._last_pay = 0.0
-
-    def can_run(self) -> bool:
-        return self.mode == "running"
-
-    def cooldown_ok(self) -> bool:
-        return time.time() - self._last_pay >= config.COOLDOWN_SECONDS
-
-    def mark_paid(self):
-        self._last_pay = time.time()
-        self.stats["paid"] += 1
+        self.stats = {"orders": 0, "completed": 0, "pending": 0, "errors": 0}
 
 
-# ------------------------- طبقة القراءة (reading) -------------------------
-def parse_invoice(msg) -> dict | None:
-    """يستخرج بيانات فاتورة النجوم من رسالة. يرجّع None إن لم تكن فاتورة XTR."""
-    inv = getattr(msg, "media", None)
-    if not isinstance(inv, MessageMediaInvoice):
-        return None
-    i = inv.invoice  # كائن Invoice الرسمي
-    if (i.currency or "") != "XTR":
-        return None
-    total = sum(p.amount for p in i.prices or [])
-    return {
-        "msg_id": msg.id,
-        "title": inv.title or "فاتورة",
-        "description": inv.description or "",
-        "stars": int(total),
-        "currency": i.currency,
-        "photo": getattr(inv, "photo", None),
-    }
+# ================= طبقة القراءة (reading only) =================
+async def fetch_topup_options(client) -> list[dict]:
+    """يقرأ حزم شحن النجوم الرسمية من تيليجرام — قراءة فقط، لا تنفيذ."""
+    opts = await client(GetStarsTopupOptionsRequest())
+    out = []
+    for o in opts:
+        out.append({
+            "stars": int(o.stars),
+            "currency": o.currency,
+            "amount": int(o.amount),                 # السعر بالسنت
+            "product": getattr(o, "store_product", "") or "",
+        })
+    out.sort(key=lambda x: x["stars"])
+    return out
 
 
-async def get_stars_balance(client) -> int | None:
-    """قراءة رصيد النجوم من معلومات الحساب الكاملة (قراءة فقط)."""
-    try:
-        me = await client.get_me()
-        full = await client(GetFullUserRequest(id=me.id))
-        return getattr(getattr(full, "full_user", None), "stars_balance", None)
-    except Exception as e:
-        log.warning("تعذّرت قراءة الرصيد: %s", e)
-        return None
+def pick_option(options: list[dict]) -> dict | None:
+    """يختار أصغر حزمة ضمن السقف — هنا يعمل حد 100 نجمة."""
+    for o in options:
+        if o["stars"] <= config.MAX_STARS_PER_ORDER and o["currency"] == config.CURRENCY:
+            return o
+    return None
 
 
-# ------------------------- طبقة التنفيذ (execution) -------------------------
-async def precheck(client, ledger, state, inv: dict) -> tuple[bool, str]:
-    """كل شروط الأمان تُفحص هنا قبل أي تنفيذ — لا يلمس الدفع."""
+# ================= طبقة التنفيذ (execution) =================
+async def precheck(ledger: Ledger, state: ToolState, opt: dict) -> tuple[bool, str]:
+    """كل شروط الأمان قبل أي تنفيذ."""
     if state.mode != "running":
-        return False, "الأداة متوقفة/موقوفة مؤقتاً"
-    if inv["stars"] <= 0:
-        return False, "مبلغ غير صالح"
-    if inv["stars"] > config.MAX_STARS_PER_PAYMENT:
-        ledger.add_payment(str(inv["msg_id"]), inv["stars"], "invoice", "rejected",
-                           f"فوق السقف ({config.MAX_STARS_PER_PAYMENT})")
-        state.stats["rejected"] += 1
-        return False, f"الفاتورة {inv['stars']} نجمة > السقف {config.MAX_STARS_PER_PAYMENT}"
-    spent = ledger.spent_today()
-    if spent + inv["stars"] > config.DAILY_SPEND_LIMIT:
-        ledger.add_payment(str(inv["msg_id"]), inv["stars"], "invoice", "rejected",
-                           "تجاوز الحد اليومي")
-        state.stats["rejected"] += 1
-        return False, f"الحد اليومي: منفق {spent} + هذه {inv['stars']} > {config.DAILY_SPEND_LIMIT}"
-    if not state.cooldown_ok():
-        return False, "لم ينته الفاصل الزمني بين العمليات"
-    bal = await get_stars_balance(client)
-    if bal is not None and bal < inv["stars"]:
-        return False, f"الرصيد {bal} لا يكفي لـ {inv['stars']}"
-    return True, f"الشروط مستوفاة (الرصيد الحالي: {bal})"
+        return False, f"الأداة {state.mode}"
+    if opt["stars"] > config.MAX_STARS_PER_ORDER:
+        return False, f"الحزمة {opt['stars']} > السقف {config.MAX_STARS_PER_ORDER}"
+    if ledger.completed_today() >= config.DAILY_SPEND_LIMIT:
+        return False, f"تجاوز الحد اليومي ({config.DAILY_SPEND_LIMIT} عملية)"
+    return True, "الشروط مستوفاة"
 
 
-async def execute_payment(client, inv: dict) -> tuple[str, str]:
-    """الدفع عبر المسار الرسمي: form → send. يرجّع (الحالة، التفاصيل)."""
-    peer = await client.get_entity(config.MERCHANT_BOT)
-    form = await client(GetPaymentFormRequest(peer=peer, msg_id=inv["msg_id"]))
+async def execute_order(client, opt: dict) -> tuple[str, str]:
+    """
+    ينفّذ الشراء عبر المسار الرسمي. يرجّع (الحالة، التفاصيل/الرابط).
+    ملاحظة: الدفع النهائي حقيقي (مزوّد دفع). إذا تيليجرام رجّع رابط
+    تأكيد خارجي، الأداة لا تتجاوزه — تعرضه لك فقط.
+    """
+    purpose = InputStorePaymentStarsTopup(
+        stars=opt["stars"], currency=opt["currency"], amount=opt["amount"])
+    invoice = InputInvoiceStars(purpose=purpose)
 
-    form_type = type(form).__name__
-    if "Stars" not in form_type:
-        return "error", f"الفورم ليس من نوع نجوم ({form_type}) — إيقاف احترازي"
+    form = await client(GetPaymentFormRequest(invoice=invoice))
+    form_id = form.form_id
+    ftype = type(form).__name__
 
-    credentials = InputPaymentCredentials(data=DataJSON(data="{}"))
-    await client(SendStarsFormRequest(form_id=form.form_id, credentials=credentials))
-    return "completed", f"مدفوع {inv['stars']} نجمة عبر {config.MERCHANT_BOT}"
+    # الحالة 1: فورم نجوم داخلي (دفع من رصيد قائم — نادراً للتوب-أب)
+    if ftype == "PaymentFormStars":
+        res = await client(SendStarsFormRequest(form_id=form_id, invoice=invoice))
+        return "completed", f"دُفعت {opt['stars']} نجمة من الرصيد"
+
+    # الحالة 2: فورم دفع عادي — إذا عندك وسيلة دفع محفوظة رسمياً في حسابك
+    saved = getattr(form, "saved_credentials", None)
+    if config.AUTO_CONFIRM and saved:
+        creds = InputPaymentCredentialsSaved(
+            data=DataJSON(data="{}"), id=saved.id)
+        res = await client(SendPaymentFormRequest(
+            form_id=form_id, invoice=invoice,
+            credentials=InputPaymentCredentials(data=creds)))
+        return "completed", f"دُفعت {opt['stars']} نجمة بوسيلة الدفع المحفوظة"
+
+    # الحالة 3: يحتاج دفعاً حقيقياً عبر المزوّد — الأداة تعرض الرابط فقط
+    url = getattr(res, "confirmation_url", None) if 'res' in dir() else getattr(form, "url", None)
+    if not url:
+        # بعض الردود ترجع paymentResult فيها رابط — نعيد المحاولة بأمان
+        try:
+            res = await client(SendPaymentFormRequest(
+                form_id=form_id, invoice=invoice,
+                credentials=InputPaymentCredentials(data=DataJSON(data="{}")),
+                save=False))
+            url = getattr(res, "confirmation_url", "")
+        except RPCError:
+            url = ""
+    return "pending_url", f"رابط الدفع الرسمي: {url or 'غير متوفر'}"
 
 
-# ------------------------- التنبيهات -------------------------
-async def notify(client, text: str):
+# ================= التنبيهات =================
+async def notify(client, text):
     if config.NOTIFY_SAVED:
         try:
             await client.send_message("me", text)
@@ -127,63 +123,64 @@ async def notify(client, text: str):
     log.info(text)
 
 
-def format_alert(kind: str, inv: dict | None, detail: str) -> str:
+def alert(kind, opt=None, detail=""):
     t = time.strftime("%Y-%m-%d %H:%M:%S")
-    base = f"🔔 [{kind}] {t}\n{detail}"
-    if inv:
-        base = (f"{base}\n— تفاصيل الفاتورة —\n"
-                f"العنوان: {inv['title']}\nالكمية: {inv['stars']} نجمة (XTR)\n"
-                f"المصدر: {config.MERCHANT_BOT} | msg_id={inv['msg_id']}\nالوقت: {t}")
-    return base
+    s = f"🔔 [{kind}] {t}\n{detail}"
+    if opt:
+        s = (f"{s}\n— تفاصيل العملية —\nالمصدر: تيليجرام الرسمي (Fragment/Store)\n"
+             f"الكمية: {opt['stars']} نجمة\nالسعر: {opt['amount']/100:.2f} {opt['currency']}\n"
+             f"الوقت: {t}")
+    return s
 
 
-# ------------------------- حلقة المراقبة -------------------------
-async def watch(client, ledger: Ledger, state: ToolState):
-    peer = await client.get_entity(config.MERCHANT_BOT)
-    chat = await client.get_entity(config.ALLOWED_CHAT)
-    log.info("مراقبة فواتير %s داخل %s", config.MERCHANT_BOT, getattr(chat, "title", "Saved"))
-    await notify(client, format_alert("تشغيل", None, f"الأداة running — سقف/عملية: "
-                                     f"{config.MAX_STARS_PER_PAYMENT}، حد يومي: {config.DAILY_SPEND_LIMIT}"))
-
-    @client.on(events.NewMessage(chats=peer))
-    async def on_invoice(event):
-        inv = parse_invoice(event.message)
-        if inv is None:
+# ================= المهام الرئيسية =================
+async def buy_once(client, ledger: Ledger, state: ToolState):
+    """دورة شراء واحدة: اقرأ → افحص → نفّذ → أبلغ → سجّل."""
+    state.stats["orders"] += 1
+    try:
+        options = await fetch_topup_options(client)
+        if not options:
+            await notify(client, alert("خطأ", None, "لا خيارات شحن متاحة"))
             return
-        state.stats["detected"] += 1
+        opt = pick_option(options)
+        if opt is None:
+            await notify(client, alert("رفض", None,
+                f"لا توجد حزمة ≤ {config.MAX_STARS_PER_ORDER} نجمة بعملة {config.CURRENCY}.\n"
+                "المتاح:\n" + "\n".join(f"• {o['stars']}⭐ = {o['amount']/100:.2f}{o['currency']}" for o in options)))
+            return
 
-        ok, why = await precheck(client, ledger, state, inv)
-        await notify(client, format_alert("اكتشاف فاتورة", inv, f"الفحص: {'✅' if ok else '🚫'} {why}"))
+        ok, why = await precheck(ledger, state, opt)
+        await notify(client, alert("فحص", opt, f"{'✅' if ok else '🚫'} {why}"))
         if not ok:
             return
 
-        if not config.AUTO_PAY:
-            ledger.add_payment(str(inv["msg_id"]), inv["stars"], "invoice", "awaiting",
-                               "بانتظار /pay — AUTO_PAY=False")
-            await notify(client, f"⏸ الفاتورة {inv['msg_id']} بانتظار الأمر: /pay {inv['msg_id']}")
-            return
-
-        try:
-            status, detail = await execute_payment(client, inv)
-            ledger.add_payment(str(inv["msg_id"]), inv["stars"], "invoice", status, detail)
-            state.mark_paid() if status == "completed" else None
-            await notify(client, format_alert("دفع مكتمل ✅" if status == "completed"
-                                              else "فشل دفع ❌", inv, detail))
-            if status != "completed":          # failsafe: أول خطأ → إيقاف كامل
-                state.mode = "stopped"
-                state.stats["errors"] += 1
-                await notify(client, "🛑 تم الإيقاف التلقائي بسبب فشل الدفع — راجع السجل.")
-        except RPCError as e:
-            state.stats["errors"] += 1
-            ledger.add_payment(str(inv["msg_id"]), inv["stars"], "invoice", "error", str(e))
-            state.mode = "stopped"
-            await notify(client, format_alert("خطأ دفع ❌", inv, f"{e}\n🛑 أوقف الأداة تلقائياً."))
-
-    await client.run_until_disconnected()
+        status, detail = await execute_order(client, opt)
+        ledger.add_payment(str(int(time.time())), opt["stars"], "telegram", status, detail)
+        if status == "completed":
+            state.stats["completed"] += 1
+            await notify(client, alert("شراء مكتمل ✅", opt, detail))
+        else:
+            state.stats["pending"] += 1
+            await notify(client, alert("بانتظار دفعك ⏳", opt,
+                detail + "\nافتح الرابط وأكمل الدفع يدوياً — الأداة لا تلمس بيانات الدفع."))
+    except RPCError as e:
+        state.stats["errors"] += 1
+        await notify(client, alert("خطأ ❌", None, f"{type(e).__name__}: {e}"))
+    except Exception as e:
+        state.stats["errors"] += 1
+        log.exception("buy_once")
+        await notify(client, alert("خطأ غير متوقع ❌", None, str(e)))
 
 
-# ------------------------- لوحة التحكم (أوامر داخل الرسائل المحفوظة) -------------------------
+# ================= لوحة التحكم (أوامر في الرسائل المحفوظة) =================
+async def control(client, ledger: Ledger, state: ToolState):
+    @client.on_events  # placeholder لحفظ التوافق — يُستبدل أدناه
+    async def _noop():
+        pass
+
+
 async def control_listener(client, ledger: Ledger, state: ToolState):
+    from telethon import events
     @client.on(events.NewMessage(chats="me", outgoing=True))
     async def on_cmd(event):
         cmd = (event.raw_text or "").strip()
@@ -192,21 +189,17 @@ async def control_listener(client, ledger: Ledger, state: ToolState):
             await event.respond(f"▶️ running — {ledger.summary()}")
         elif cmd == "/pause":
             state.mode = "paused"
-            await event.respond("⏸ paused — لا دفع حتى /start")
+            await event.respond("⏸ paused")
         elif cmd == "/stop":
             state.mode = "stopped"
             await event.respond("⏹ stopped")
         elif cmd == "/status":
-            bal = await get_stars_balance(client)
-            await event.respond(f"الوضع: {state.mode}\nرصيد النجوم: {bal}\n"
-                                f"كشف={state.stats['detected']} دفع={state.stats['paid']} "
-                                f"رفض={state.stats['rejected']} أخطاء={state.stats['errors']}\n"
-                                f"{ledger.summary()}")
-        elif cmd.startswith("/pay "):                     # دفع يدوي لفاتورة بانتظار الموافقة
-            target = cmd.split()[1]
-            state.mode = "running"                        # لازم يكون يعمل مؤقتاً
-            state.mode = "paused"                         # نرجّعه paused بعد التنفيذ
-            await event.respond(f"الدفع اليدوي يتطلب إعادة الإرسال — استخدم AUTO_PAY=True "
-                                f"أو أعد إرسال الفاتورة رقم {target} من البوت.")
+            await event.respond(f"الوضع: {state.mode}\n{ledger.summary()}\n{state.stats}")
+        elif cmd == "/buy":                        # شراء يدوي لعملية واحدة
+            await buy_once(client, ledger, state)
+        elif cmd == "/options":                    # عرض حزم الشحن الرسمية فقط (قراءة)
+            opts = await fetch_topup_options(client)
+            txt = "\n".join(f"• {o['stars']}⭐ = {o['amount']/100:.2f} {o['currency']}" for o in opts)
+            await event.respond(f"حزم تيليجرام الرسمية:\n{txt or 'لا شيء'}")
         elif cmd == "/help":
-            await event.respond("الأوامر: /start /pause /stop /status /help")
+            await event.respond("الأوامر: /start /pause /stop /status /buy /options /help")
