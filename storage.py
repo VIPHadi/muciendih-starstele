@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+"""إدارة سجل العمليات المالية في ledger.json."""
 import json
 import os
 import threading
@@ -34,7 +35,7 @@ class Ledger:
 
     def add_payment(self, ref_id: str, stars: int, source: str, status: str, detail: str):
         record = {
-            "id": ref_id,
+            "id": str(ref_id),
             "ts": int(time.time()),
             "stars": int(stars),
             "source": source,
