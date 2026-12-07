@@ -29,11 +29,11 @@ class Ledger:
             d["events"].append({"kind": kind, "text": text[:300], "ts": int(time.time())})
             self._write(d)
 
-    def spent_today(self) -> int:
+    def completed_today(self) -> int:
         today = time.strftime("%Y-%m-%d", time.localtime())
         with self.lock:
             d = self._read()
-        return sum(p["stars"] for p in d["payments"]
+        return sum(1 for p in d["payments"]
                    if p["status"] == "completed"
                    and time.strftime("%Y-%m-%d", time.localtime(p["ts"])) == today)
 
