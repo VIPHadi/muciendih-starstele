@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-شراء النجوم من تيليجرام مباشرة (بدون أي بوت) عبر المسار الرسمي:
-  payments.getStarsTopupOptions -> payments.getPaymentForm(inputInvoiceStars,
-  inputStorePaymentStarsTopup) -> payments.sendStarsForm / sendPaymentForm.
+شراء النجوم من تيليجرام مباشرة (بدون بوت تاجر) عبر المسار الرسمي:
+  payments.getStarsTopupOptions -> payments.getPaymentForm(InputInvoiceStars,
+  InputStorePaymentStarsTopup) -> payments.sendStarsForm / sendPaymentForm.
 """
 import logging
 import time
@@ -40,7 +40,7 @@ async def fetch_topup_options(client) -> list[dict]:
     for o in opts:
         out.append({
             "stars": int(o.stars),
-            "currency": o.currency,
+            "currency": str(o.currency).upper(),
             "amount": int(o.amount),
             "product": getattr(o, "store_product", "") or "",
         })
@@ -57,7 +57,7 @@ def pick_option(options: list[dict]) -> dict | None:
 
 
 async def precheck(ledger: Ledger, state: ToolState, opt: dict) -> tuple[bool, str]:
-    """فحص شروط الأمان قبل التنفيذ."""
+    """فحص شروط الأمان قبل أي تنفيذ."""
     if state.mode != "running":
         return False, f"الأداة في وضع {state.mode}"
     if opt["stars"] > config.MAX_STARS_PER_ORDER:
