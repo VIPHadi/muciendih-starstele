@@ -1,36 +1,21 @@
-# Telegram Account Manager
+# Telegram Account Manager — phone login
 
-A small Telegram bot + Telethon user-session manager. This repository intentionally contains **no credentials** and does not perform Stars purchases or payment-card testing.
+## Hosting secrets
+Set `API_ID`, `API_HASH`, `BOT_TOKEN`, `ADMIN_ID`. `REQUESTS_PER_MINUTE` is optional (default 5).
 
-## Configure hosting secrets
-
-Add these environment variables in your hosting provider's **Secrets / Environment Variables** settings:
-
-- `BOT_TOKEN` — token from BotFather
-- `ADMIN_ID` — your numeric Telegram user ID
-- `API_ID` — Telegram API ID
-- `API_HASH` — Telegram API hash
-- `SESSION_STRING` — your Telethon StringSession
-- `REQUESTS_PER_MINUTE` — optional; defaults to `5`
-
-Do not commit tokens, API hashes, session strings, or `.env` files to GitHub. Anyone with your session string may be able to access your Telegram account. If it is exposed, revoke active sessions from Telegram Settings > Devices.
-
-## Run
-
+## First login (interactive Codespace terminal or trusted computer)
 ```bash
 pip install -r requirements.txt
+python login.py
+```
+Enter your phone number with country code, Telegram login code, and 2FA password if requested. The session is saved to `data/telegram_session.txt`; it is never printed or sent to Saved Messages.
+
+## Run the bot
+```bash
 python main.py
 ```
+Commands: `/start`, `/status`, `/me`, `/run`, `/stop`, `/logs`.
 
-The bot supports `/start`, `/status`, `/me`, `/run`, `/stop`, and `/logs`.
+`/run` and `/stop` only toggle manager state. No card generation, payment testing, payment bypass, or automatic Stars purchases are included.
 
-`/run` and `/stop` only change the manager's in-memory enabled flag; they do not initiate purchases or background payment checks. The log is stored locally in `data/logs.txt`, so it may be ephemeral on some hosting platforms.
-
-## GitHub
-
-1. Create a new public repository.
-2. Upload the project files, excluding `.env`, session files, and logs.
-3. Configure the environment variables in your hosting provider's secret settings.
-4. Deploy using the start command `python main.py`.
-
-For production, use a persistent disk if you need logs to survive restarts.
+GitHub Actions runners are normally temporary and are not suitable for interactive phone login. Run login in a trusted interactive Codespace or local computer, then keep the ignored session file on a private persistent host. Never commit the session file to a public repository. A session grants account access; revoke it in Telegram Settings > Devices if exposed.
